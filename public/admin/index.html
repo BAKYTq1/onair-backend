@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OnAir — Админ-панель</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<section id="login" class="login hidden">
+  <form id="loginForm" class="card login-card">
+    <div class="logo">On<span>Air</span></div>
+    <p class="muted">Вход для администратора</p>
+    <label>Email<input name="email" type="email" required autocomplete="username"></label>
+    <label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
+    <button class="btn primary" type="submit">Войти</button>
+    <p id="loginError" class="error"></p>
+  </form>
+</section>
+
+<!-- APP -->
+<div id="app" class="layout hidden">
+  <aside class="sidebar">
+    <div class="logo">On<span>Air</span></div>
+    <nav>
+      <a href="#dashboard" data-view="dashboard">📊 Статистика</a>
+      <a href="#movies" data-view="movies">🎬 Фильмы</a>
+      <a href="#genres" data-view="genres">🏷️ Жанры</a>
+      <a href="#users" data-view="users">👤 Пользователи</a>
+    </nav>
+    <div class="sidebar-foot">
+      <span id="meName" class="muted"></span>
+      <button id="logoutBtn" class="btn ghost small">Выйти</button>
+    </div>
+  </aside>
+
+  <main>
+    <!-- DASHBOARD -->
+    <section id="view-dashboard" class="view">
+      <header class="view-head">
+        <h1>Статистика</h1>
+        <select id="statsDays">
+          <option value="7">7 дней</option>
+          <option value="30" selected>30 дней</option>
+          <option value="90">90 дней</option>
+          <option value="365">Год</option>
+        </select>
+      </header>
+      <div id="kpis" class="kpis"></div>
+      <div class="grid2">
+        <div class="card"><h3>Просмотры по дням</h3><canvas id="viewsChart" height="120"></canvas></div>
+        <div class="card"><h3>Новые пользователи</h3><canvas id="usersChart" height="120"></canvas></div>
+      </div>
+      <div class="grid2">
+        <div class="card"><h3>Топ фильмов за период</h3><table class="table" id="topMovies"></table></div>
+        <div class="card"><h3>Лучшие по рейтингу</h3><table class="table" id="topRated"></table></div>
+      </div>
+      <div class="card"><h3>Жанры: просмотры</h3><canvas id="genresChart" height="90"></canvas></div>
+    </section>
+
+    <!-- MOVIES -->
+    <section id="view-movies" class="view hidden">
+      <header class="view-head">
+        <h1>Фильмы</h1>
+        <div class="row">
+          <input id="movieSearch" placeholder="Поиск по названию…">
+          <button id="addMovieBtn" class="btn primary">+ Добавить фильм</button>
+        </div>
+      </header>
+      <div class="card"><table class="table" id="moviesTable"></table></div>
+    </section>
+
+    <!-- GENRES -->
+    <section id="view-genres" class="view hidden">
+      <header class="view-head"><h1>Жанры</h1></header>
+      <form id="genreForm" class="card row">
+        <input name="name" placeholder="Новый жанр" required>
+        <button class="btn primary">Добавить</button>
+      </form>
+      <div class="card"><table class="table" id="genresTable"></table></div>
+    </section>
+
+    <!-- USERS -->
+    <section id="view-users" class="view hidden">
+      <header class="view-head"><h1>Пользователи</h1></header>
+      <div class="card"><table class="table" id="usersTable"></table></div>
+    </section>
+  </main>
+</div>
+
+<!-- MOVIE MODAL -->
+<dialog id="movieDialog">
+  <form id="movieForm" class="movie-form">
+    <h2 id="movieFormTitle">Новый фильм</h2>
+    <div class="form-grid">
+      <label class="span2">Название *<input name="title" required></label>
+      <label class="span2">Описание<textarea name="description" rows="4"></textarea></label>
+      <label>Год<input name="year" type="number" min="1888" max="2100"></label>
+      <label>Длительность, мин<input name="duration_min" type="number" min="1"></label>
+      <label>Страна<input name="country"></label>
+      <label>Режиссёр<input name="director"></label>
+      <label>Возраст<select name="age_rating"><option value="">—</option><option>0+</option><option>6+</option><option>12+</option><option>16+</option><option>18+</option></select></label>
+      <label>Slug (URL)<input name="slug" placeholder="авто"></label>
+      <label class="span2">Постер (URL)<input name="poster_url" type="url"></label>
+      <label class="span2">Фон / backdrop (URL)<input name="backdrop_url" type="url"></label>
+      <label>Трейлер (URL)<input name="trailer_url" type="url"></label>
+      <label>Видео (URL)<input name="video_url" type="url"></label>
+      <div class="span2">
+        <div class="label">Жанры</div>
+        <div id="genreChecks" class="chips"></div>
+      </div>
+      <label class="check"><input type="checkbox" name="is_published" checked> Опубликован</label>
+      <label class="check"><input type="checkbox" name="is_featured"> На главной (featured)</label>
+    </div>
+    <img id="posterPreview" class="poster-preview hidden" alt="">
+    <p id="movieError" class="error"></p>
+    <div class="row end">
+      <button type="button" class="btn ghost" id="cancelMovie">Отмена</button>
+      <button class="btn primary">Сохранить</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="vendor/chart.umd.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

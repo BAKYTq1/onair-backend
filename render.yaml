@@ -1,0 +1,33 @@
+databases:
+  - name: onair-db
+    databaseName: onair
+    user: onair
+    plan: free
+
+services:
+  - type: web
+    name: onair-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: onair-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: "false"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_CODE
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
