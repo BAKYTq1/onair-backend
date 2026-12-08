@@ -95,4 +95,69 @@ async function seedDemo(pool) {
   }
 }
 
-module.exports = { seedDemo };
+// v2: трейлеры, демо-видео и текстовые отзывы для демо-фильмов (created_by IS NULL)
+async function seedDemoV2(pool) {
+  if (process.env.SEED_DEMO === 'false') return;
+  const done = await pool.query("SELECT 1 FROM app_meta WHERE key='demo_seed_v2'");
+  if (done.rowCount) return;
+  const { TRAILERS, DEMO_VIDEOS, REVIEW_TEMPLATES } = require('./seed-media');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    let i = 0;
+    for (const m of movies) {
+      const yt = TRAILERS[m.slug];
+      await client.query(
+        `UPDATE movies SET trailer_url = COALESCE(trailer_url, $1), video_url = COALESCE(video_url, $2), updated_at = now()
+         WHERE slug = $3 AND created_by IS NULL`,
+        [yt ? `https://www.youtube.com/watch?v=${yt}` : null, DEMO_VIDEOS[i++ % DEMO_VIDEOS.length], m.slug]);
+    }
+
+    // отзывы от демо-зрителей, которые уже поставили оценку
+    const rated = (await client.query(
+      `SELECT r.user_id, r.movie_id, r.score FROM ratings r
+       JOIN users u ON u.id = r.user_id AND u.email LIKE 'demo%@onair.local'
+       JOIN movies m ON m.id = r.movie_id AND m.created_by IS NULL`)).rows;
+    const used = {}; // movie_id -> тексты, уже использованные для этого фильма
+    const pick = (arr, movieId) => {
+      const set = (used[movieId] ||= new Set());
+      const free = arr.filter((t) => !set.has(t));
+      if (!free.length) return null;
+      const t = free[Math.floor(Math.random() * free.length)];
+      set.add(t);
+      return t;
+    };
+    let reviews = 0;
+    for (const r of rated) {
+      if (Math.random() > 0.45) continue;
+      const tpl = r.score >= 8 ? REVIEW_TEMPLATES.high : r.score >= 6 ? REVIEW_TEMPLATES.mid : REVIEW_TEMPLATES.low;
+      const text = pick(tpl, r.movie_id);
+      if (!text) continue;
+      const ins = await client.query(
+        `INSERT INTO reviews (movie_id, user_id, text, created_at, updated_at)
+         VALUES ($1, $2, $3, now() - random() * interval '25 days', now())
+         ON CONFLICT (movie_id, user_id) DO NOTHING RETURNING id`,
+        [r.movie_id, r.user_id, text]);
+      if (!ins.rowCount) continue;
+      reviews++;
+      // лайки от других демо-зрителей
+      await client.query(
+        `INSERT INTO review_likes (review_id, user_id)
+         SELECT $1, u.id FROM users u
+         WHERE u.email LIKE 'demo%@onair.local' AND u.id <> $2 AND random() < 0.35
+         ON CONFLICT DO NOTHING`, [ins.rows[0].id, r.user_id]);
+    }
+
+    await client.query("INSERT INTO app_meta (key, value) VALUES ('demo_seed_v2', now()::text) ON CONFLICT (key) DO NOTHING");
+    await client.query('COMMIT');
+    console.log(`Demo seed v2: trailers/videos updated, ${reviews} reviews added`);
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error('Demo seed v2 failed:', e.message);
+  } finally {
+    client.release();
+  }
+}
+
+module.exports = { seedDemo, seedDemoV2 };

@@ -280,7 +280,9 @@ router.get('/stats', async (req, res, next) => {
         (SELECT COUNT(*)::int FROM users WHERE created_at >= now() - ($1 || ' days')::interval) AS new_users_period,
         (SELECT COUNT(*)::int FROM ratings) AS ratings,
         (SELECT ROUND(AVG(score)::numeric, 2)::float FROM ratings) AS avg_rating,
-        (SELECT COUNT(*)::int FROM favorites) AS favorites`, [days]),
+        (SELECT COUNT(*)::int FROM favorites) AS favorites,
+        (SELECT COUNT(*)::int FROM reviews) AS reviews,
+        (SELECT COUNT(*)::int FROM reviews WHERE created_at >= now() - ($1 || ' days')::interval) AS reviews_period`, [days]),
       query(`SELECT to_char(d, 'YYYY-MM-DD') AS date, COALESCE(c, 0)::int AS count
         FROM generate_series(current_date - ($1::int - 1), current_date, '1 day') d
         LEFT JOIN (SELECT created_at::date dd, COUNT(*) c FROM views GROUP BY dd) v ON v.dd = d

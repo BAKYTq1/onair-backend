@@ -31,6 +31,7 @@ app.get('/health', async (_req, res) => {
 app.use('/api/auth', require('./routes/auth'));
 app.use('/api/movies', require('./routes/movies').router);
 app.use('/api/admin', require('./routes/admin'));
+app.use('/api', require('./routes/reviews'));
 app.use('/api', require('./routes/public'));
 
 // Swagger: документация API для фронтенда
@@ -46,6 +47,7 @@ app.get('/', (_req, res) => res.redirect('/api-docs'));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Не найдено' }));
 app.use((err, _req, res, _next) => {
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Некорректный JSON в теле запроса' });
   console.error(err);
   res.status(500).json({ error: 'Внутренняя ошибка сервера' });
 });

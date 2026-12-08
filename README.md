@@ -25,12 +25,13 @@ Swagger: http://localhost:3000/api-docs
 3. Задайте `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_CODE` (`CORS_ORIGIN` можно оставить пустым — тогда API доступен с любого сайта).
 
 ## База данных
-users, genres, movies, movie_genres, actors, movie_actors, views (каждый просмотр), ratings (1–10), favorites, app_meta — см. `src/db/schema.sql`.
+users, genres, movies, movie_genres, actors, movie_actors, views (каждый просмотр), ratings (1–10), reviews, review_likes, favorites, app_meta — см. `src/db/schema.sql`.
 Схема обновляется сама при запуске.
 
 ## Демо-данные
 При первом запуске база наполняется 30+ фильмами с актёрами, просмотрами и оценками (`src/db/seed-data.js`).
-Повторно не добавляются. Отключить: `SEED_DEMO=false`.
+Трейлеры — ссылки на YouTube (`src/db/seed-media.js`), `video_url` — открытые демо-ролики Blender (CC), не сами фильмы.
+Добавляются и демо-отзывы. Повторно ничего не добавляется. Отключить: `SEED_DEMO=false`.
 
 ## Права админов
 - Главный админ — пользователь из `ADMIN_EMAIL` (преподаватель): может всё.
@@ -45,6 +46,8 @@ users, genres, movies, movie_genres, actors, movie_actors, views (каждый �
 - `GET /api/movies/:id|slug` · `GET /api/genres`
 - `POST /api/movies/:id/view` (при старте плеера) · `POST /api/movies/:id/rate {score}` · `POST|DELETE /api/movies/:id/favorite`
 - `GET /api/me/favorites` · `GET /api/me/history`
+- Отзывы: `GET|POST /api/movies/:id/reviews`, `PUT|DELETE /api/reviews/:id`, `POST|DELETE /api/reviews/:id/like`,
+  `GET /api/reviews/latest`, `GET /api/me/reviews`
 
 Админ (Bearer-токен админа):
 - `GET|POST /api/admin/movies`, `GET|PUT|DELETE /api/admin/movies/:id` (поля `genre_ids: [..]`, `cast: [{actor_id, character}]`)

@@ -10,7 +10,11 @@ const MOVIE_SELECT = `
               WHERE mg.movie_id = m.id), '[]') AS genres,
     (SELECT COUNT(*)::int FROM views v WHERE v.movie_id = m.id) AS views_count,
     (SELECT ROUND(AVG(score)::numeric, 1)::float FROM ratings r WHERE r.movie_id = m.id) AS rating,
-    (SELECT COUNT(*)::int FROM ratings r WHERE r.movie_id = m.id) AS ratings_count
+    (SELECT COUNT(*)::int FROM ratings r WHERE r.movie_id = m.id) AS ratings_count,
+    (SELECT COUNT(*)::int FROM reviews rv WHERE rv.movie_id = m.id) AS reviews_count,
+    CASE WHEN substring(m.trailer_url from '(?:v=|youtu\\.be/|embed/|shorts/)([A-Za-z0-9_-]{11})') IS NOT NULL
+         THEN 'https://www.youtube.com/embed/' || substring(m.trailer_url from '(?:v=|youtu\\.be/|embed/|shorts/)([A-Za-z0-9_-]{11})')
+    END AS trailer_embed_url
   FROM movies m`;
 
 const SORTS = {

@@ -72,7 +72,9 @@ async function migrate() {
     );
   }
 
-  await require('./seed').seedDemo(pool);
+  const seed = require('./seed');
+  await seed.seedDemo(pool);
+  await seed.seedDemoV2(pool);
 }
 
 module.exports = {

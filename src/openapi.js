@@ -12,11 +12,13 @@ const movieExample = {
   year: 2014, duration_min: 169, country: 'США', director: 'Кристофер Нолан', age_rating: '12+',
   poster_url: 'https://example.com/posters/interstellar.jpg',
   backdrop_url: 'https://example.com/backdrops/interstellar.jpg',
-  trailer_url: 'https://www.youtube.com/watch?v=zSWdZVtXT7E', video_url: null,
+  trailer_url: 'https://www.youtube.com/watch?v=zSWdZVtXT7E',
+  trailer_embed_url: 'https://www.youtube.com/embed/zSWdZVtXT7E',
+  video_url: 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
   is_published: true, is_featured: true,
   created_at: '2026-12-07T06:00:00.000Z', updated_at: '2026-12-07T06:00:00.000Z',
   genres: [{ id: 3, name: 'Драма', slug: 'drama' }, { id: 4, name: 'Фантастика', slug: 'sci-fi' }],
-  views_count: 128, rating: 8.7, ratings_count: 42, created_by: null,
+  views_count: 128, rating: 8.7, ratings_count: 42, reviews_count: 5, created_by: null,
 };
 
 module.exports = {
@@ -47,6 +49,14 @@ module.exports = {
       '### Демо-данные',
       'В базе уже есть 30+ фильмов с актёрами, жанрами, просмотрами и оценками.',
       'Постеры — картинки-заглушки с picsum.photos.',
+      '',
+      '### Трейлеры и видео',
+      '`trailer_url` — ссылка на YouTube, `trailer_embed_url` — готовая ссылка для `<iframe src=...>`.',
+      '`video_url` — mp4 для тега `<video>`. В демо-фильмах это открытые мультфильмы Blender (CC), а не сами фильмы.',
+      '',
+      '### Отзывы',
+      'Один отзыв на фильм от пользователя: `POST /api/movies/{id}/reviews`. Можно сразу передать `score` — он сохранится как оценка.',
+      'Изменить — `PUT /api/reviews/{id}`, лайкнуть — `POST /api/reviews/{id}/like`.',
     ].join('\n'),
   },
   servers: [{ url: '/', description: 'Этот сервер' }],
@@ -55,6 +65,7 @@ module.exports = {
     { name: 'Movies', description: 'Каталог фильмов' },
     { name: 'Genres', description: 'Жанры' },
     { name: 'Actors', description: 'Актёры' },
+    { name: 'Reviews', description: 'Отзывы и лайки' },
     { name: 'User', description: 'Действия пользователя (нужен токен)' },
     { name: 'Admin', description: 'Только для администратора' },
   ],
@@ -122,6 +133,33 @@ module.exports = {
           birth_year: { type: 'integer', example: 1964 }, country: { type: 'string', example: 'Канада' },
         },
       },
+      Review: {
+        type: 'object',
+        properties: {
+          id: { type: 'integer', example: 15 },
+          movie_id: { type: 'integer', example: 1 },
+          text: { type: 'string', example: 'Отличная режиссура и актёрская игра. Рекомендую!' },
+          score: { type: 'integer', nullable: true, example: 9, description: 'Оценка автора этому фильму (если ставил)' },
+          user: { type: 'object', properties: { id: { type: 'integer' }, name: { type: 'string', example: 'Айбек' } } },
+          likes_count: { type: 'integer', example: 3 },
+          liked_by_me: { type: 'boolean', description: 'С токеном — лайкнул ли я' },
+          is_mine: { type: 'boolean', description: 'С токеном — мой ли это отзыв' },
+          created_at: { type: 'string', format: 'date-time' },
+          updated_at: { type: 'string', format: 'date-time' },
+        },
+      },
+      ReviewWithMovie: {
+        allOf: [ref('Review'), { type: 'object', properties: { movie: { type: 'object', properties: {
+          id: { type: 'integer' }, title: { type: 'string' }, slug: { type: 'string' }, poster_url: { type: 'string' },
+        } } } }],
+      },
+      ReviewInput: {
+        type: 'object', required: ['text'],
+        properties: {
+          text: { type: 'string', minLength: 3, maxLength: 2000, example: 'Пересматривал несколько раз, очень сильное кино.' },
+          score: { type: 'integer', minimum: 1, maximum: 10, example: 9, description: 'Необязательно — сохранится как оценка фильма' },
+        },
+      },
       Movie: {
         type: 'object',
         properties: {
@@ -136,8 +174,9 @@ module.exports = {
           age_rating: { type: 'string', nullable: true, example: '16+' },
           poster_url: { type: 'string', nullable: true },
           backdrop_url: { type: 'string', nullable: true, description: 'Широкая картинка для фона / баннера' },
-          trailer_url: { type: 'string', nullable: true },
-          video_url: { type: 'string', nullable: true },
+          trailer_url: { type: 'string', nullable: true, description: 'Ссылка на трейлер (YouTube)' },
+          trailer_embed_url: { type: 'string', nullable: true, description: 'Готовый адрес для <iframe>, вычисляется из trailer_url' },
+          video_url: { type: 'string', nullable: true, description: 'mp4 для тега <video>' },
           is_published: { type: 'boolean' },
           is_featured: { type: 'boolean', description: 'Показывать на главной (слайдер)' },
           created_at: { type: 'string', format: 'date-time' },
@@ -146,6 +185,7 @@ module.exports = {
           views_count: { type: 'integer', description: 'Сколько раз смотрели' },
           rating: { type: 'number', nullable: true, description: 'Средняя оценка 1–10' },
           ratings_count: { type: 'integer' },
+          reviews_count: { type: 'integer' },
           created_by: { type: 'integer', nullable: true, description: 'ID админа, добавившего фильм (null — демо-данные)' },
         },
         example: movieExample,
@@ -299,6 +339,67 @@ module.exports = {
         tags: ['Actors'], summary: 'Актёр и его фильмы',
         parameters: [{ name: 'idOrSlug', in: 'path', required: true, schema: { type: 'string' }, example: 'tom-henks' }],
         responses: { 200: { description: 'OK', ...json(ref('ActorDetails')) }, 404: err('Нет такого актёра', 'Актёр не найден') },
+      },
+    },
+    '/api/movies/{id}/reviews': {
+      get: {
+        tags: ['Reviews'], summary: 'Отзывы о фильме',
+        description: 'С токеном в каждом отзыве будут `liked_by_me` и `is_mine`.',
+        security: [{}, { bearerAuth: [] }],
+        parameters: [idParam,
+          { name: 'sort', in: 'query', schema: { type: 'string', enum: ['new', 'popular'], default: 'new' }, description: '`popular` — по лайкам' },
+          { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } }],
+        responses: { 200: { description: 'OK', ...json({ type: 'object', properties: {
+          items: { type: 'array', items: ref('Review') }, page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer' }, pages: { type: 'integer' },
+        } }) }, 404: err('Нет такого фильма', 'Фильм не найден') },
+      },
+      post: {
+        tags: ['Reviews'], summary: 'Оставить отзыв (один на фильм)', security: bearer,
+        parameters: [idParam],
+        requestBody: { required: true, ...json(ref('ReviewInput')) },
+        responses: {
+          201: { description: 'Отзыв создан', ...json(ref('Review')) },
+          400: err('Ошибка в тексте или оценке', 'Текст отзыва минимум 3 символа'),
+          401: err('Нет токена', 'Требуется авторизация'),
+          409: { description: 'Отзыв уже есть — используйте PUT', ...json({ type: 'object', properties: { error: { type: 'string' }, review_id: { type: 'integer' } } }) },
+        },
+      },
+    },
+    '/api/reviews/{id}': {
+      put: {
+        tags: ['Reviews'], summary: 'Изменить свой отзыв (текст и/или оценку)', security: bearer,
+        parameters: [{ ...idParam, description: 'ID отзыва' }],
+        requestBody: { required: true, ...json({ type: 'object', properties: { text: { type: 'string' }, score: { type: 'integer', minimum: 1, maximum: 10 } } }, { text: 'Пересмотрел — стало ещё лучше', score: 10 }) },
+        responses: { 200: { description: 'OK', ...json(ref('Review')) }, 403: err('Чужой отзыв', 'Можно изменять только свой отзыв'), 404: err('Нет отзыва', 'Отзыв не найден') },
+      },
+      delete: {
+        tags: ['Reviews'], summary: 'Удалить отзыв (свой; админ — любой)', security: bearer,
+        parameters: [{ ...idParam, description: 'ID отзыва' }],
+        responses: { 200: { description: 'Удалён', ...json(ref('Ok')) }, 403: err('Чужой отзыв', 'Можно удалить только свой отзыв') },
+      },
+    },
+    '/api/reviews/{id}/like': {
+      post: {
+        tags: ['Reviews'], summary: 'Лайкнуть отзыв', security: bearer, parameters: [{ ...idParam, description: 'ID отзыва' }],
+        responses: { 201: { description: 'Лайк поставлен', ...json({ type: 'object', properties: { ok: { type: 'boolean' }, liked: { type: 'boolean' }, likes_count: { type: 'integer' } } }) }, 404: err('Нет отзыва', 'Отзыв не найден') },
+      },
+      delete: {
+        tags: ['Reviews'], summary: 'Убрать лайк', security: bearer, parameters: [{ ...idParam, description: 'ID отзыва' }],
+        responses: { 200: { description: 'Лайк убран', ...json({ type: 'object', properties: { ok: { type: 'boolean' }, liked: { type: 'boolean' }, likes_count: { type: 'integer' } } }) } },
+      },
+    },
+    '/api/reviews/latest': {
+      get: {
+        tags: ['Reviews'], summary: 'Свежие отзывы по всему сайту (для главной)',
+        parameters: [{ name: 'limit', in: 'query', schema: { type: 'integer', default: 10, maximum: 50 } }],
+        responses: { 200: { description: 'OK', ...json({ type: 'array', items: ref('ReviewWithMovie') }) } },
+      },
+    },
+    '/api/me/reviews': {
+      get: {
+        tags: ['Reviews'], summary: 'Мои отзывы', security: bearer,
+        responses: { 200: { description: 'OK', ...json({ type: 'array', items: ref('ReviewWithMovie') }) } },
       },
     },
     '/api/movies/{id}/view': {
