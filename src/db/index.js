@@ -71,6 +71,8 @@ async function migrate() {
       [ADMIN_EMAIL.toLowerCase(), hash]
     );
   }
+
+  await require('./seed').seedDemo(pool);
 }
 
 module.exports = {

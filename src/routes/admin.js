@@ -2,7 +2,8 @@ const router = require('express').Router();
 const db = require('../db');
 const { query } = db;
 const { requireAdmin } = require('../middleware/auth');
-const { MOVIE_SELECT } = require('./movies');
+const { MOVIE_SELECT, getCast } = require('./movies');
+const { slugify, uniqueSlug, toInt } = require('../utils');
 
 router.use(requireAdmin);
 router.param('id', (req, res, next, id) => {
@@ -10,55 +11,84 @@ router.param('id', (req, res, next, id) => {
   next();
 });
 
-const slugify = (s) => {
-  const map = { а:'a',б:'b',в:'v',г:'g',д:'d',е:'e',ё:'e',ж:'zh',з:'z',и:'i',й:'y',к:'k',л:'l',м:'m',н:'n',о:'o',п:'p',р:'r',с:'s',т:'t',у:'u',ф:'f',х:'h',ц:'ts',ч:'ch',ш:'sh',щ:'sch',ъ:'',ы:'y',ь:'',э:'e',ю:'yu',я:'ya',ң:'n',ө:'o',ү:'u' };
-  return String(s).toLowerCase().split('').map((c) => map[c] ?? c).join('')
-    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'movie';
-};
+/* ---------- права ----------
+   Главный админ (ADMIN_EMAIL из настроек, преподаватель) может всё.
+   Остальные админы (ученики) меняют и удаляют только то, что создали сами. */
 
-const FIELDS = ['title','description','year','duration_min','country','director','age_rating',
-  'poster_url','backdrop_url','trailer_url','video_url','is_published','is_featured'];
+router.use(async (req, _res, next) => {
+  try {
+    const { rows } = await query('SELECT email FROM users WHERE id=$1', [req.user.id]);
+    const owner = (process.env.ADMIN_EMAIL || '').toLowerCase();
+    req.isSuper = !!owner && rows[0]?.email === owner;
+    next();
+  } catch (e) { next(e); }
+});
+
+const canEdit = (req, createdBy) => req.isSuper || createdBy === req.user.id;
+const forbidOwn = (res) => res.status(403).json({ error: 'Можно изменять и удалять только то, что вы добавили сами' });
+const superOnly = (req, res, next) => (req.isSuper ? next() : res.status(403).json({ error: 'Только для главного администратора' }));
+
+/* ---------- фильмы ---------- */
+
+const FIELDS = ['title', 'description', 'year', 'duration_min', 'country', 'director', 'age_rating',
+  'poster_url', 'backdrop_url', 'trailer_url', 'video_url', 'is_published', 'is_featured'];
 
 function pickMovie(body) {
   const out = {};
   for (const f of FIELDS) if (body[f] !== undefined) out[f] = body[f] === '' ? null : body[f];
-  for (const n of ['year', 'duration_min']) if (out[n] != null) out[n] = parseInt(out[n]) || null;
-  for (const b of ['is_published', 'is_featured']) if (out[b] != null) out[b] = out[b] === true || out[b] === 'true';
+  for (const n of ['year', 'duration_min']) if (n in out) out[n] = toInt(out[n]);
+  for (const b of ['is_published', 'is_featured']) if (b in out) out[b] = out[b] === true || out[b] === 'true';
   return out;
-}
-
-async function uniqueSlug(client, base, excludeId) {
-  let slug = base, i = 1;
-  while ((await client.query('SELECT 1 FROM movies WHERE slug=$1 AND id IS DISTINCT FROM $2', [slug, excludeId || null])).rowCount) {
-    slug = `${base}-${++i}`;
-  }
-  return slug;
 }
 
 async function setGenres(client, movieId, genreIds) {
   if (!Array.isArray(genreIds)) return;
   await client.query('DELETE FROM movie_genres WHERE movie_id=$1', [movieId]);
   for (const g of genreIds) {
-    await client.query('INSERT INTO movie_genres (movie_id, genre_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [movieId, parseInt(g)]);
+    await client.query('INSERT INTO movie_genres (movie_id, genre_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [movieId, toInt(g)]);
   }
 }
 
-const getMovie = async (id) => (await query(`${MOVIE_SELECT} WHERE m.id=$1`, [id])).rows[0];
+// cast: [{ actor_id: 3, character: 'Нео' }, ...]  — порядок в массиве = порядок в титрах
+async function setCast(client, movieId, cast) {
+  if (!Array.isArray(cast)) return;
+  await client.query('DELETE FROM movie_actors WHERE movie_id=$1', [movieId]);
+  let pos = 0;
+  for (const c of cast) {
+    const actorId = toInt(typeof c === 'object' ? c.actor_id : c);
+    if (!actorId) continue;
+    await client.query(
+      'INSERT INTO movie_actors (movie_id, actor_id, character, position) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING',
+      [movieId, actorId, (typeof c === 'object' && c.character) || null, pos++]);
+  }
+}
 
-/* ---------- movies ---------- */
+async function getMovie(id) {
+  const m = (await query(`${MOVIE_SELECT} WHERE m.id=$1`, [id])).rows[0];
+  if (m) m.cast = await getCast(id);
+  return m;
+}
 
-// GET /api/admin/movies?search=&page=&limit=  (includes unpublished)
+const fkError = (e, res) => {
+  if (e.code === '23503') { res.status(400).json({ error: 'Неизвестный жанр или актёр (проверьте genre_ids / cast)' }); return true; }
+  return false;
+};
+
+// GET /api/admin/movies?search=&mine=true&page=&limit=  (вместе с черновиками)
 router.get('/movies', async (req, res, next) => {
   try {
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(200, Math.max(1, parseInt(req.query.limit) || 50));
     const params = [];
-    let where = '';
-    if (req.query.search) { params.push(`%${req.query.search}%`); where = `WHERE m.title ILIKE $1`; }
-    const total = (await query(`SELECT COUNT(*)::int c FROM movies m ${where}`, params)).rows[0].c;
+    const where = [];
+    if (req.query.search) { params.push(`%${req.query.search}%`); where.push(`m.title ILIKE $${params.length}`); }
+    if (req.query.mine === 'true') { params.push(req.user.id); where.push(`m.created_by = $${params.length}`); }
+    const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
+    const total = (await query(`SELECT COUNT(*)::int c FROM movies m ${w}`, params)).rows[0].c;
     params.push(limit, (page - 1) * limit);
     const { rows } = await query(
-      `${MOVIE_SELECT} ${where} ORDER BY m.created_at DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+      `${MOVIE_SELECT} ${w} ORDER BY m.created_at DESC, m.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`, params);
+    for (const m of rows) m.can_edit = canEdit(req, m.created_by);
     res.json({ items: rows, page, limit, total, pages: Math.ceil(total / limit) });
   } catch (e) { next(e); }
 });
@@ -67,42 +97,46 @@ router.get('/movies/:id', async (req, res, next) => {
   try {
     const m = await getMovie(req.params.id);
     if (!m) return res.status(404).json({ error: 'Фильм не найден' });
+    m.can_edit = canEdit(req, m.created_by);
     res.json(m);
   } catch (e) { next(e); }
 });
 
-// POST /api/admin/movies  { title, ..., genre_ids: [1,2] }
+// POST /api/admin/movies  { title, ..., genre_ids: [1,2], cast: [{actor_id, character}] }
 router.post('/movies', async (req, res, next) => {
   const client = await db.pool.connect();
   try {
     const data = pickMovie(req.body || {});
     if (!data.title) return res.status(400).json({ error: 'Название обязательно' });
     await client.query('BEGIN');
-    data.slug = await uniqueSlug(client, slugify(req.body.slug || data.title));
+    data.slug = await uniqueSlug(client, 'movies', slugify(req.body.slug || data.title, 'movie'));
+    data.created_by = req.user.id;
     const cols = Object.keys(data);
     const { rows } = await client.query(
       `INSERT INTO movies (${cols.join(',')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(',')}) RETURNING id`,
       cols.map((c) => data[c]));
     await setGenres(client, rows[0].id, req.body.genre_ids);
+    await setCast(client, rows[0].id, req.body.cast);
     await client.query('COMMIT');
     res.status(201).json(await getMovie(rows[0].id));
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
-    if (e.code === '23503') return res.status(400).json({ error: 'Неизвестный жанр' });
-    next(e);
+    if (!fkError(e, res)) next(e);
   } finally { client.release(); }
 });
 
-// PUT /api/admin/movies/:id
+// PUT /api/admin/movies/:id — можно передать только изменённые поля
 router.put('/movies/:id', async (req, res, next) => {
   const client = await db.pool.connect();
   try {
     const id = parseInt(req.params.id);
     const data = pickMovie(req.body || {});
     await client.query('BEGIN');
-    const exists = await client.query('SELECT 1 FROM movies WHERE id=$1', [id]);
-    if (!exists.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Фильм не найден' }); }
-    if (req.body.slug) data.slug = await uniqueSlug(client, slugify(req.body.slug), id);
+    const cur = await client.query('SELECT created_by FROM movies WHERE id=$1 FOR UPDATE', [id]);
+    if (!cur.rowCount) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Фильм не найден' }); }
+    if (!canEdit(req, cur.rows[0].created_by)) { await client.query('ROLLBACK'); return forbidOwn(res); }
+    if (data.title === null) { await client.query('ROLLBACK'); return res.status(400).json({ error: 'Название не может быть пустым' }); }
+    if (req.body.slug) data.slug = await uniqueSlug(client, 'movies', slugify(req.body.slug, 'movie'), id);
     const cols = Object.keys(data);
     if (cols.length) {
       await client.query(
@@ -110,30 +144,86 @@ router.put('/movies/:id', async (req, res, next) => {
         [...cols.map((c) => data[c]), id]);
     }
     await setGenres(client, id, req.body.genre_ids);
+    await setCast(client, id, req.body.cast);
     await client.query('COMMIT');
     res.json(await getMovie(id));
   } catch (e) {
     await client.query('ROLLBACK').catch(() => {});
-    if (e.code === '23503') return res.status(400).json({ error: 'Неизвестный жанр' });
-    next(e);
+    if (!fkError(e, res)) next(e);
   } finally { client.release(); }
 });
 
 router.delete('/movies/:id', async (req, res, next) => {
   try {
-    const r = await query('DELETE FROM movies WHERE id=$1', [req.params.id]);
-    if (!r.rowCount) return res.status(404).json({ error: 'Фильм не найден' });
+    const cur = await query('SELECT created_by FROM movies WHERE id=$1', [req.params.id]);
+    if (!cur.rowCount) return res.status(404).json({ error: 'Фильм не найден' });
+    if (!canEdit(req, cur.rows[0].created_by)) return forbidOwn(res);
+    await query('DELETE FROM movies WHERE id=$1', [req.params.id]);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
 
-/* ---------- genres ---------- */
+/* ---------- актёры ---------- */
+
+const ACTOR_FIELDS = ['name', 'photo_url', 'bio', 'birth_year', 'country'];
+function pickActor(body) {
+  const out = {};
+  for (const f of ACTOR_FIELDS) if (body[f] !== undefined) out[f] = body[f] === '' ? null : body[f];
+  if ('birth_year' in out) out.birth_year = toInt(out.birth_year);
+  return out;
+}
+
+router.post('/actors', async (req, res, next) => {
+  const client = await db.pool.connect();
+  try {
+    const data = pickActor(req.body || {});
+    if (!data.name) return res.status(400).json({ error: 'Имя актёра обязательно' });
+    data.slug = await uniqueSlug(client, 'actors', slugify(req.body.slug || data.name, 'actor'));
+    data.created_by = req.user.id;
+    const cols = Object.keys(data);
+    const { rows } = await client.query(
+      `INSERT INTO actors (${cols.join(',')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(',')}) RETURNING *`,
+      cols.map((c) => data[c]));
+    res.status(201).json(rows[0]);
+  } catch (e) { next(e); } finally { client.release(); }
+});
+
+router.put('/actors/:id', async (req, res, next) => {
+  const client = await db.pool.connect();
+  try {
+    const id = parseInt(req.params.id);
+    const cur = await client.query('SELECT created_by FROM actors WHERE id=$1', [id]);
+    if (!cur.rowCount) return res.status(404).json({ error: 'Актёр не найден' });
+    if (!canEdit(req, cur.rows[0].created_by)) return forbidOwn(res);
+    const data = pickActor(req.body || {});
+    if (data.name === null) return res.status(400).json({ error: 'Имя не может быть пустым' });
+    if (req.body.slug) data.slug = await uniqueSlug(client, 'actors', slugify(req.body.slug, 'actor'), id);
+    const cols = Object.keys(data);
+    if (cols.length) {
+      await client.query(`UPDATE actors SET ${cols.map((c, i) => `${c}=$${i + 1}`).join(',')} WHERE id=$${cols.length + 1}`,
+        [...cols.map((c) => data[c]), id]);
+    }
+    res.json((await client.query('SELECT * FROM actors WHERE id=$1', [id])).rows[0]);
+  } catch (e) { next(e); } finally { client.release(); }
+});
+
+router.delete('/actors/:id', async (req, res, next) => {
+  try {
+    const cur = await query('SELECT created_by FROM actors WHERE id=$1', [req.params.id]);
+    if (!cur.rowCount) return res.status(404).json({ error: 'Актёр не найден' });
+    if (!canEdit(req, cur.rows[0].created_by)) return forbidOwn(res);
+    await query('DELETE FROM actors WHERE id=$1', [req.params.id]);
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+
+/* ---------- жанры ---------- */
 
 router.post('/genres', async (req, res, next) => {
   try {
     const name = String(req.body?.name || '').trim();
     if (!name) return res.status(400).json({ error: 'Название жанра обязательно' });
-    const { rows } = await query('INSERT INTO genres (name, slug) VALUES ($1,$2) RETURNING *', [name, slugify(req.body.slug || name)]);
+    const { rows } = await query('INSERT INTO genres (name, slug) VALUES ($1,$2) RETURNING *', [name, slugify(req.body.slug || name, 'genre')]);
     res.status(201).json(rows[0]);
   } catch (e) {
     if (e.code === '23505') return res.status(409).json({ error: 'Такой жанр уже есть' });
@@ -141,14 +231,15 @@ router.post('/genres', async (req, res, next) => {
   }
 });
 
-router.delete('/genres/:id', async (req, res, next) => {
+// жанры общие для всех — удаляет только главный админ
+router.delete('/genres/:id', superOnly, async (req, res, next) => {
   try {
     await query('DELETE FROM genres WHERE id=$1', [req.params.id]);
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
 
-/* ---------- users ---------- */
+/* ---------- пользователи ---------- */
 
 router.get('/users', async (_req, res, next) => {
   try {
@@ -160,7 +251,7 @@ router.get('/users', async (_req, res, next) => {
   } catch (e) { next(e); }
 });
 
-router.patch('/users/:id/role', async (req, res, next) => {
+router.patch('/users/:id/role', superOnly, async (req, res, next) => {
   try {
     const role = req.body?.role;
     if (!['user', 'admin'].includes(role)) return res.status(400).json({ error: 'role: user | admin' });
@@ -171,7 +262,7 @@ router.patch('/users/:id/role', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-/* ---------- statistics ---------- */
+/* ---------- статистика ---------- */
 
 // GET /api/admin/stats?days=30
 router.get('/stats', async (req, res, next) => {
@@ -181,6 +272,7 @@ router.get('/stats', async (req, res, next) => {
       query(`SELECT
         (SELECT COUNT(*)::int FROM movies) AS movies,
         (SELECT COUNT(*)::int FROM movies WHERE is_published) AS published,
+        (SELECT COUNT(*)::int FROM actors) AS actors,
         (SELECT COUNT(*)::int FROM users) AS users,
         (SELECT COUNT(*)::int FROM views) AS views,
         (SELECT COUNT(*)::int FROM views WHERE created_at >= now() - interval '1 day') AS views_today,

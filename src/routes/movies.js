@@ -14,12 +14,21 @@ const MOVIE_SELECT = `
   FROM movies m`;
 
 const SORTS = {
-  new: 'm.created_at DESC',
-  year: 'm.year DESC NULLS LAST',
-  popular: 'views_count DESC',
-  rating: 'rating DESC NULLS LAST',
+  new: 'm.created_at DESC, m.id DESC',
+  year: 'm.year DESC NULLS LAST, m.id DESC',
+  popular: 'views_count DESC, m.id DESC',
+  rating: 'rating DESC NULLS LAST, ratings_count DESC',
   title: 'm.title ASC',
 };
+
+// cast of one movie
+async function getCast(movieId) {
+  const { rows } = await query(
+    `SELECT a.id, a.name, a.slug, a.photo_url, ma.character
+     FROM movie_actors ma JOIN actors a ON a.id = ma.actor_id
+     WHERE ma.movie_id = $1 ORDER BY ma.position, a.name`, [movieId]);
+  return rows;
+}
 
 // numeric :id guard for action routes
 router.param('id', (req, res, next, id) => {
@@ -27,33 +36,64 @@ router.param('id', (req, res, next, id) => {
   next();
 });
 
-// GET /api/movies?search=&genre=slug&year=&featured=true&sort=new|popular|rating|year|title&page=&limit=
+const num = (v) => (v === undefined || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
+
+// GET /api/movies — каталог с фильтрами
 router.get('/', async (req, res, next) => {
   try {
-    const { search, genre, year, featured, sort = 'new' } = req.query;
-    const page = Math.max(1, parseInt(req.query.page) || 1);
-    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+    const q = req.query;
+    const page = Math.max(1, parseInt(q.page) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(q.limit) || 20));
     const where = ['m.is_published = true'];
+    const outer = [];
     const params = [];
-    if (search) { params.push(`%${search}%`); where.push(`(m.title ILIKE $${params.length} OR m.description ILIKE $${params.length})`); }
-    if (year) { params.push(parseInt(year)); where.push(`m.year = $${params.length}`); }
-    if (featured === 'true') where.push('m.is_featured = true');
-    if (genre) {
-      params.push(genre);
-      where.push(`EXISTS (SELECT 1 FROM movie_genres mg JOIN genres g ON g.id = mg.genre_id WHERE mg.movie_id = m.id AND g.slug = $${params.length})`);
+    const p = (v) => { params.push(v); return `$${params.length}`; };
+
+    if (q.search) { const s = p(`%${q.search}%`); where.push(`(m.title ILIKE ${s} OR m.description ILIKE ${s} OR m.director ILIKE ${s})`); }
+    if (num(q.year) !== null) where.push(`m.year = ${p(num(q.year))}`);
+    if (num(q.year_from) !== null) where.push(`m.year >= ${p(num(q.year_from))}`);
+    if (num(q.year_to) !== null) where.push(`m.year <= ${p(num(q.year_to))}`);
+    if (num(q.duration_max) !== null) where.push(`m.duration_min <= ${p(num(q.duration_max))}`);
+    if (q.country) where.push(`m.country ILIKE ${p(`%${q.country}%`)}`);
+    if (q.age_rating) where.push(`m.age_rating = ${p(q.age_rating)}`);
+    if (q.featured === 'true') where.push('m.is_featured = true');
+    if (q.genre) {
+      // genre=drama или genre=drama,comedy (любой из жанров)
+      const list = String(q.genre).split(',').map((x) => x.trim()).filter(Boolean);
+      where.push(`EXISTS (SELECT 1 FROM movie_genres mg JOIN genres g ON g.id = mg.genre_id WHERE mg.movie_id = m.id AND g.slug = ANY(${p(list)}))`);
     }
-    const whereSql = 'WHERE ' + where.join(' AND ');
-    const total = (await query(`SELECT COUNT(*)::int AS c FROM movies m ${whereSql}`, params)).rows[0].c;
-    params.push(limit, (page - 1) * limit);
-    const { rows } = await query(
-      `SELECT * FROM (${MOVIE_SELECT} ${whereSql}) m ORDER BY ${SORTS[sort] || SORTS.new} LIMIT $${params.length - 1} OFFSET $${params.length}`,
-      params
-    );
+    if (q.actor) {
+      const key = /^\d+$/.test(q.actor) ? 'a.id = ' + p(parseInt(q.actor)) : 'a.slug = ' + p(q.actor);
+      where.push(`EXISTS (SELECT 1 FROM movie_actors ma JOIN actors a ON a.id = ma.actor_id WHERE ma.movie_id = m.id AND ${key})`);
+    }
+    if (num(q.rating_min) !== null) outer.push(`m.rating >= ${p(num(q.rating_min))}`);
+    if (num(q.rating_max) !== null) outer.push(`m.rating <= ${p(num(q.rating_max))}`);
+
+    const base = `SELECT * FROM (${MOVIE_SELECT} WHERE ${where.join(' AND ')}) m ${outer.length ? 'WHERE ' + outer.join(' AND ') : ''}`;
+    const total = (await query(`SELECT COUNT(*)::int AS c FROM (${base}) x`, params)).rows[0].c;
+    const lim = p(limit), off = p((page - 1) * limit);
+    const { rows } = await query(`${base} ORDER BY ${SORTS[q.sort] || SORTS.new} LIMIT ${lim} OFFSET ${off}`, params);
     res.json({ items: rows, page, limit, total, pages: Math.ceil(total / limit) });
   } catch (e) { next(e); }
 });
 
-// GET /api/movies/:idOrSlug
+// GET /api/movies/:id/similar — похожие по жанрам
+router.get('/:id/similar', async (req, res, next) => {
+  try {
+    const limit = Math.min(30, Math.max(1, parseInt(req.query.limit) || 10));
+    const { rows } = await query(
+      `SELECT s.* FROM (${MOVIE_SELECT}) s
+       JOIN (SELECT mg2.movie_id, COUNT(*) AS common
+             FROM movie_genres mg1 JOIN movie_genres mg2 ON mg2.genre_id = mg1.genre_id AND mg2.movie_id <> mg1.movie_id
+             WHERE mg1.movie_id = $1 GROUP BY mg2.movie_id) c ON c.movie_id = s.id
+       WHERE s.is_published
+       ORDER BY c.common DESC, s.rating DESC NULLS LAST LIMIT $2`,
+      [req.params.id, limit]);
+    res.json(rows);
+  } catch (e) { next(e); }
+});
+
+// GET /api/movies/:idOrSlug — карточка фильма с актёрами
 router.get('/:key', optionalAuth, async (req, res, next) => {
   try {
     const isId = /^\d+$/.test(req.params.key);
@@ -63,6 +103,7 @@ router.get('/:key', optionalAuth, async (req, res, next) => {
     );
     const movie = rows[0];
     if (!movie) return res.status(404).json({ error: 'Фильм не найден' });
+    movie.cast = await getCast(movie.id);
     if (req.user) {
       const [r, f] = await Promise.all([
         query('SELECT score FROM ratings WHERE user_id=$1 AND movie_id=$2', [req.user.id, movie.id]),
@@ -120,4 +161,4 @@ router.delete('/:id/favorite', requireAuth, async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-module.exports = { router, MOVIE_SELECT };
+module.exports = { router, MOVIE_SELECT, getCast };

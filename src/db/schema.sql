@@ -65,3 +65,34 @@ CREATE TABLE IF NOT EXISTS favorites (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (user_id, movie_id)
 );
+
+-- v2: owner of a movie (who added it), actors, service table
+
+ALTER TABLE movies ADD COLUMN IF NOT EXISTS created_by INT REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS movie_genres_genre_idx ON movie_genres(genre_id);
+
+CREATE TABLE IF NOT EXISTS actors (
+  id         SERIAL PRIMARY KEY,
+  name       TEXT NOT NULL,
+  slug       TEXT UNIQUE NOT NULL,
+  photo_url  TEXT,
+  bio        TEXT,
+  birth_year INT,
+  country    TEXT,
+  created_by INT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS movie_actors (
+  movie_id  INT REFERENCES movies(id) ON DELETE CASCADE,
+  actor_id  INT REFERENCES actors(id) ON DELETE CASCADE,
+  character TEXT,
+  position  INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (movie_id, actor_id)
+);
+CREATE INDEX IF NOT EXISTS movie_actors_actor_idx ON movie_actors(actor_id);
+
+CREATE TABLE IF NOT EXISTS app_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);

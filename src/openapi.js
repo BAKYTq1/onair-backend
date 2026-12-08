@@ -16,7 +16,7 @@ const movieExample = {
   is_published: true, is_featured: true,
   created_at: '2026-12-07T06:00:00.000Z', updated_at: '2026-12-07T06:00:00.000Z',
   genres: [{ id: 3, name: 'Драма', slug: 'drama' }, { id: 4, name: 'Фантастика', slug: 'sci-fi' }],
-  views_count: 128, rating: 8.7, ratings_count: 42,
+  views_count: 128, rating: 8.7, ratings_count: 42, created_by: null,
 };
 
 module.exports = {
@@ -40,6 +40,13 @@ module.exports = {
       '### Админ-доступ',
       'Чтобы пользоваться методами **Admin** (добавление фильмов, жанров, статистика), зарегистрируйтесь',
       'с полем `admin_code` — код выдаёт преподаватель. Такой пользователь получит роль `admin`.',
+      '',
+      'Админ может изменять и удалять **только те фильмы и актёров, которых добавил сам** (поле `created_by`).',
+      'Демо-фильмы и общие жанры защищены — их меняет только преподаватель.',
+      '',
+      '### Демо-данные',
+      'В базе уже есть 30+ фильмов с актёрами, жанрами, просмотрами и оценками.',
+      'Постеры — картинки-заглушки с picsum.photos.',
     ].join('\n'),
   },
   servers: [{ url: '/', description: 'Этот сервер' }],
@@ -47,6 +54,7 @@ module.exports = {
     { name: 'Auth', description: 'Регистрация и вход' },
     { name: 'Movies', description: 'Каталог фильмов' },
     { name: 'Genres', description: 'Жанры' },
+    { name: 'Actors', description: 'Актёры' },
     { name: 'User', description: 'Действия пользователя (нужен токен)' },
     { name: 'Admin', description: 'Только для администратора' },
   ],
@@ -83,6 +91,37 @@ module.exports = {
       GenreWithCount: {
         allOf: [ref('Genre'), { type: 'object', properties: { movies_count: { type: 'integer', example: 12 } } }],
       },
+      Actor: {
+        type: 'object',
+        properties: {
+          id: { type: 'integer', example: 7 },
+          name: { type: 'string', example: 'Киану Ривз' },
+          slug: { type: 'string', example: 'kianu-rivz' },
+          photo_url: { type: 'string', nullable: true },
+          bio: { type: 'string', nullable: true },
+          birth_year: { type: 'integer', nullable: true, example: 1964 },
+          country: { type: 'string', nullable: true },
+          created_by: { type: 'integer', nullable: true },
+        },
+      },
+      CastMember: {
+        type: 'object',
+        properties: {
+          id: { type: 'integer', example: 7 }, name: { type: 'string', example: 'Киану Ривз' },
+          slug: { type: 'string', example: 'kianu-rivz' }, photo_url: { type: 'string', nullable: true },
+          character: { type: 'string', nullable: true, example: 'Нео' },
+        },
+      },
+      ActorDetails: {
+        allOf: [ref('Actor'), { type: 'object', properties: { movies: { type: 'array', items: { allOf: [ref('Movie'), { type: 'object', properties: { character: { type: 'string' } } }] } } } }],
+      },
+      ActorInput: {
+        type: 'object', required: ['name'],
+        properties: {
+          name: { type: 'string', example: 'Киану Ривз' }, photo_url: { type: 'string' }, bio: { type: 'string' },
+          birth_year: { type: 'integer', example: 1964 }, country: { type: 'string', example: 'Канада' },
+        },
+      },
       Movie: {
         type: 'object',
         properties: {
@@ -107,6 +146,7 @@ module.exports = {
           views_count: { type: 'integer', description: 'Сколько раз смотрели' },
           rating: { type: 'number', nullable: true, description: 'Средняя оценка 1–10' },
           ratings_count: { type: 'integer' },
+          created_by: { type: 'integer', nullable: true, description: 'ID админа, добавившего фильм (null — демо-данные)' },
         },
         example: movieExample,
       },
@@ -114,6 +154,7 @@ module.exports = {
         allOf: [ref('Movie'), {
           type: 'object',
           properties: {
+            cast: { type: 'array', items: ref('CastMember'), description: 'Актёры в порядке титров' },
             my_rating: { type: 'integer', nullable: true, description: 'Только с токеном: моя оценка' },
             is_favorite: { type: 'boolean', description: 'Только с токеном: в моём избранном' },
           },
@@ -140,7 +181,12 @@ module.exports = {
           age_rating: { type: 'string', example: '12+' }, poster_url: { type: 'string' }, backdrop_url: { type: 'string' },
           trailer_url: { type: 'string' }, video_url: { type: 'string' },
           is_published: { type: 'boolean', default: true }, is_featured: { type: 'boolean', default: false },
-          genre_ids: { type: 'array', items: { type: 'integer' }, example: [3, 4] },
+          genre_ids: { type: 'array', items: { type: 'integer' }, example: [3, 4], description: 'Заменяет все жанры фильма' },
+          cast: {
+            type: 'array', description: 'Заменяет состав. Порядок = порядок в титрах. Сначала создайте актёров через POST /api/admin/actors',
+            items: { type: 'object', properties: { actor_id: { type: 'integer' }, character: { type: 'string' } } },
+            example: [{ actor_id: 1, character: 'Купер' }],
+          },
         },
       },
       Stats: {
@@ -199,9 +245,17 @@ module.exports = {
       get: {
         tags: ['Movies'], summary: 'Список фильмов (поиск, фильтры, сортировка, страницы)',
         parameters: [
-          { name: 'search', in: 'query', schema: { type: 'string' }, description: 'Поиск по названию и описанию' },
-          { name: 'genre', in: 'query', schema: { type: 'string' }, description: 'slug жанра, например `sci-fi`' },
+          { name: 'search', in: 'query', schema: { type: 'string' }, description: 'Поиск по названию, описанию и режиссёру' },
+          { name: 'genre', in: 'query', schema: { type: 'string' }, description: 'slug жанра (`sci-fi`) или несколько через запятую (`drama,comedy`)' },
+          { name: 'actor', in: 'query', schema: { type: 'string' }, description: 'id или slug актёра' },
           { name: 'year', in: 'query', schema: { type: 'integer' } },
+          { name: 'year_from', in: 'query', schema: { type: 'integer' }, example: 2000 },
+          { name: 'year_to', in: 'query', schema: { type: 'integer' } },
+          { name: 'rating_min', in: 'query', schema: { type: 'number' }, description: 'Минимальная средняя оценка, например 8' },
+          { name: 'rating_max', in: 'query', schema: { type: 'number' } },
+          { name: 'country', in: 'query', schema: { type: 'string' }, description: 'Часть названия страны: `США`, `Франция`' },
+          { name: 'age_rating', in: 'query', schema: { type: 'string', enum: ['0+', '6+', '12+', '16+', '18+'] } },
+          { name: 'duration_max', in: 'query', schema: { type: 'integer' }, description: 'Не длиннее N минут' },
           { name: 'featured', in: 'query', schema: { type: 'boolean' }, description: '`true` — только для главного слайдера' },
           { name: 'sort', in: 'query', schema: { type: 'string', enum: ['new', 'popular', 'rating', 'year', 'title'], default: 'new' } },
           { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
@@ -217,6 +271,34 @@ module.exports = {
         security: [{}, { bearerAuth: [] }],
         parameters: [{ name: 'idOrSlug', in: 'path', required: true, schema: { type: 'string' }, example: 'interstellar' }],
         responses: { 200: { description: 'OK', ...json(ref('MovieDetails')) }, 404: err('Нет такого фильма', 'Фильм не найден') },
+      },
+    },
+    '/api/movies/{id}/similar': {
+      get: {
+        tags: ['Movies'], summary: 'Похожие фильмы (по общим жанрам)',
+        parameters: [idParam, { name: 'limit', in: 'query', schema: { type: 'integer', default: 10, maximum: 30 } }],
+        responses: { 200: { description: 'OK', ...json({ type: 'array', items: ref('Movie') }) } },
+      },
+    },
+    '/api/actors': {
+      get: {
+        tags: ['Actors'], summary: 'Список актёров',
+        parameters: [
+          { name: 'search', in: 'query', schema: { type: 'string' } },
+          { name: 'page', in: 'query', schema: { type: 'integer', default: 1 } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', default: 20, maximum: 100 } },
+        ],
+        responses: { 200: { description: 'OK', ...json({ type: 'object', properties: {
+          items: { type: 'array', items: { allOf: [ref('Actor'), { type: 'object', properties: { movies_count: { type: 'integer' } } }] } },
+          page: { type: 'integer' }, limit: { type: 'integer' }, total: { type: 'integer' }, pages: { type: 'integer' },
+        } }) } },
+      },
+    },
+    '/api/actors/{idOrSlug}': {
+      get: {
+        tags: ['Actors'], summary: 'Актёр и его фильмы',
+        parameters: [{ name: 'idOrSlug', in: 'path', required: true, schema: { type: 'string' }, example: 'tom-henks' }],
+        responses: { 200: { description: 'OK', ...json(ref('ActorDetails')) }, 404: err('Нет такого актёра', 'Актёр не найден') },
       },
     },
     '/api/movies/{id}/view': {
@@ -269,14 +351,14 @@ module.exports = {
     },
     '/api/admin/movies': {
       get: {
-        tags: ['Admin'], summary: 'Все фильмы, включая черновики', security: bearer,
-        parameters: [{ name: 'search', in: 'query', schema: { type: 'string' } }, { name: 'page', in: 'query', schema: { type: 'integer' } }, { name: 'limit', in: 'query', schema: { type: 'integer' } }],
+        tags: ['Admin'], summary: 'Все фильмы, включая черновики (у каждого есть can_edit)', security: bearer,
+        parameters: [{ name: 'search', in: 'query', schema: { type: 'string' } }, { name: 'mine', in: 'query', schema: { type: 'boolean' }, description: '`true` — только добавленные мной' }, { name: 'page', in: 'query', schema: { type: 'integer' } }, { name: 'limit', in: 'query', schema: { type: 'integer' } }],
         responses: { 200: { description: 'OK', ...json(ref('MovieList')) }, 403: err('Не админ', 'Только для администратора') },
       },
       post: {
         tags: ['Admin'], summary: 'Добавить фильм', security: bearer,
         requestBody: { required: true, ...json(ref('MovieInput')) },
-        responses: { 201: { description: 'Создан', ...json(ref('Movie')) }, 400: err('Ошибка данных', 'Название обязательно'), 403: err('Не админ', 'Только для администратора') },
+        responses: { 201: { description: 'Создан', ...json(ref('MovieDetails')) }, 400: err('Ошибка данных', 'Название обязательно'), 403: err('Не админ', 'Только для администратора') },
       },
     },
     '/api/admin/movies/{id}': {
@@ -284,9 +366,29 @@ module.exports = {
       put: {
         tags: ['Admin'], summary: 'Изменить фильм (можно передать только изменённые поля)', security: bearer, parameters: [idParam],
         requestBody: { required: true, ...json(ref('MovieInput')) },
-        responses: { 200: { description: 'Обновлён', ...json(ref('Movie')) }, 404: err('Нет такого фильма', 'Фильм не найден') },
+        responses: { 200: { description: 'Обновлён', ...json(ref('MovieDetails')) }, 403: err('Чужой фильм', 'Можно изменять и удалять только то, что вы добавили сами'), 404: err('Нет такого фильма', 'Фильм не найден') },
       },
-      delete: { tags: ['Admin'], summary: 'Удалить фильм', security: bearer, parameters: [idParam], responses: { 200: { description: 'Удалён', ...json(ref('Ok')) } } },
+      delete: { tags: ['Admin'], summary: 'Удалить фильм (только свой)', security: bearer, parameters: [idParam], responses: { 200: { description: 'Удалён', ...json(ref('Ok')) }, 403: err('Чужой фильм', 'Можно изменять и удалять только то, что вы добавили сами') } },
+    },
+    '/api/admin/actors': {
+      post: {
+        tags: ['Admin'], summary: 'Добавить актёра', security: bearer,
+        requestBody: { required: true, ...json(ref('ActorInput')) },
+        responses: { 201: { description: 'Создан', ...json(ref('Actor')) }, 400: err('Нет имени', 'Имя актёра обязательно') },
+      },
+    },
+    '/api/admin/actors/{id}': {
+      put: {
+        tags: ['Admin'], summary: 'Изменить актёра (только своего)', security: bearer,
+        parameters: [{ ...idParam, description: 'ID актёра' }],
+        requestBody: { required: true, ...json(ref('ActorInput')) },
+        responses: { 200: { description: 'OK', ...json(ref('Actor')) }, 403: err('Чужой фильм', 'Можно изменять и удалять только то, что вы добавили сами') },
+      },
+      delete: {
+        tags: ['Admin'], summary: 'Удалить актёра (только своего)', security: bearer,
+        parameters: [{ ...idParam, description: 'ID актёра' }],
+        responses: { 200: { description: 'Удалён', ...json(ref('Ok')) }, 403: err('Чужой фильм', 'Можно изменять и удалять только то, что вы добавили сами') },
+      },
     },
     '/api/admin/genres': {
       post: {
@@ -296,14 +398,14 @@ module.exports = {
       },
     },
     '/api/admin/genres/{id}': {
-      delete: { tags: ['Admin'], summary: 'Удалить жанр', security: bearer, parameters: [{ ...idParam, description: 'ID жанра' }], responses: { 200: { description: 'Удалён', ...json(ref('Ok')) } } },
+      delete: { tags: ['Admin'], summary: 'Удалить жанр (только главный админ)', security: bearer, parameters: [{ ...idParam, description: 'ID жанра' }], responses: { 200: { description: 'Удалён', ...json(ref('Ok')) } } },
     },
     '/api/admin/users': {
       get: { tags: ['Admin'], summary: 'Список пользователей', security: bearer, responses: { 200: { description: 'OK', ...json({ type: 'array', items: ref('User') }) } } },
     },
     '/api/admin/users/{id}/role': {
       patch: {
-        tags: ['Admin'], summary: 'Сменить роль пользователя', security: bearer,
+        tags: ['Admin'], summary: 'Сменить роль пользователя (только главный админ)', security: bearer,
         parameters: [{ ...idParam, description: 'ID пользователя' }],
         requestBody: { required: true, ...json({ type: 'object', properties: { role: { type: 'string', enum: ['user', 'admin'] } } }, { role: 'admin' }) },
         responses: { 200: { description: 'OK', ...json(ref('User')) } },

@@ -25,18 +25,30 @@ Swagger: http://localhost:3000/api-docs
 3. Задайте `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_CODE` (`CORS_ORIGIN` можно оставить пустым — тогда API доступен с любого сайта).
 
 ## База данных
-users, genres, movies, movie_genres, views (каждый просмотр), ratings (1–10), favorites — см. `src/db/schema.sql`.
+users, genres, movies, movie_genres, actors, movie_actors, views (каждый просмотр), ratings (1–10), favorites, app_meta — см. `src/db/schema.sql`.
+Схема обновляется сама при запуске.
+
+## Демо-данные
+При первом запуске база наполняется 30+ фильмами с актёрами, просмотрами и оценками (`src/db/seed-data.js`).
+Повторно не добавляются. Отключить: `SEED_DEMO=false`.
+
+## Права админов
+- Главный админ — пользователь из `ADMIN_EMAIL` (преподаватель): может всё.
+- Админы-ученики (регистрация с `admin_code`) меняют и удаляют только свои фильмы и актёров,
+  не могут удалять жанры и менять роли.
 
 ## API
 Публичные:
 - `POST /api/auth/register` `{email,password,name, admin_code?}` · `POST /api/auth/login` · `GET /api/auth/me`
-- `GET /api/movies?search=&genre=slug&year=&featured=true&sort=new|popular|rating|year|title&page=&limit=`
+- `GET /api/movies?search=&genre=drama,comedy&actor=&year=&year_from=&year_to=&rating_min=&rating_max=&country=&age_rating=&duration_max=&featured=true&sort=new|popular|rating|year|title&page=&limit=`
+- `GET /api/movies/:id/similar` · `GET /api/actors?search=` · `GET /api/actors/:id|slug`
 - `GET /api/movies/:id|slug` · `GET /api/genres`
 - `POST /api/movies/:id/view` (при старте плеера) · `POST /api/movies/:id/rate {score}` · `POST|DELETE /api/movies/:id/favorite`
 - `GET /api/me/favorites` · `GET /api/me/history`
 
 Админ (Bearer-токен админа):
-- `GET|POST /api/admin/movies`, `GET|PUT|DELETE /api/admin/movies/:id` (поле `genre_ids: [..]`)
+- `GET|POST /api/admin/movies`, `GET|PUT|DELETE /api/admin/movies/:id` (поля `genre_ids: [..]`, `cast: [{actor_id, character}]`)
+- `POST /api/admin/actors`, `PUT|DELETE /api/admin/actors/:id`
 - `POST /api/admin/genres`, `DELETE /api/admin/genres/:id`
 - `GET /api/admin/users`, `PATCH /api/admin/users/:id/role {role}`
 - `GET /api/admin/stats?days=30` — итоги, просмотры и регистрации по дням, топ фильмов, топ по рейтингу, жанры
